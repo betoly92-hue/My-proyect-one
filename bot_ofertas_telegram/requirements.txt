@@ -1,0 +1,7 @@
+# El bot funciona solo con la biblioteca estándar de Python 3.10+.
+# Estos paquetes son opcionales pero recomendados:
+# - feedparser: parsea mejor los feeds RSS (si no está, se usa xml.etree).
+# - requests: alternativa si más adelante quieres cambiar el envío a Telegram
+#   (hoy el envío usa urllib de la stdlib, sin dependencias).
+feedparser>=6.0.11
+requests>=2.32.0

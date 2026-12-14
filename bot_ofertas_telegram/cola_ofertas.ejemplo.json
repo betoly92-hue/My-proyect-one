@@ -1,0 +1,18 @@
+[
+  {
+    "titulo": "Auriculares Bluetooth con cancelación de ruido",
+    "precio_anterior": 59.99,
+    "precio_oferta": 29.99,
+    "cupon": "OFERTA10",
+    "imagen_url": "https://ejemplo.com/foto.jpg",
+    "enlace": "https://www.amazon.es/dp/B0XXXXXXXX?tag=otra-tag-21"
+  },
+  {
+    "titulo": "Ejemplo solo con título y enlace (el resto es opcional)",
+    "precio_anterior": null,
+    "precio_oferta": 9.99,
+    "cupon": null,
+    "imagen_url": null,
+    "enlace": "https://www.amazon.fr/dp/B0YYYYYYYY"
+  }
+]

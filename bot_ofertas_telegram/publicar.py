@@ -1,0 +1,283 @@
+# -*- coding: utf-8 -*-
+"""
+Publicador: envía las ofertas nuevas al canal de Telegram.
+
+- Evita repetir ofertas guardando sus IDs en `historial.json`.
+- Formatea el mensaje en HTML bonito, con emojis, precio en €,
+  porcentaje de descuento y botón inline "🛒 VER OFERTA".
+- Si la oferta tiene imagen, la envía como foto (sendPhoto); si no, como texto.
+
+Uso:
+    python publicar.py                  # publica RSS + cola manual
+    python publicar.py --dry-run        # NO envía nada: solo muestra qué enviaría
+    python publicar.py --solo-manual    # solo cola_ofertas.json
+    python publicar.py --solo-rss       # solo feeds RSS
+    python publicar.py --limpiar-cola   # además, quita lo publicado de la cola
+"""
+
+import argparse
+import html
+import json
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+from urllib.parse import parse_qsl, urlparse
+
+import config
+from afiliados import procesar_enlace
+from buscador import Oferta, obtener_todas_ofertas, quitar_de_cola
+
+# ---------------------------------------------------------------------------
+# Historial anti-duplicados
+# ---------------------------------------------------------------------------
+def cargar_historial(path: str | None = None) -> set[str]:
+    ruta = Path(path or config.HISTORIAL_PATH)
+    if not ruta.exists():
+        return set()
+    try:
+        datos = json.loads(ruta.read_text(encoding="utf-8"))
+        return set(datos) if isinstance(datos, list) else set()
+    except (json.JSONDecodeError, OSError):
+        return set()
+
+
+def guardar_historial(ids: set[str], path: str | None = None) -> None:
+    ruta = Path(path or config.HISTORIAL_PATH)
+    ruta.write_text(json.dumps(sorted(ids), ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Formato del mensaje
+# ---------------------------------------------------------------------------
+def calcular_descuento(precio_anterior: float | None, precio_oferta: float | None) -> int | None:
+    if not precio_anterior or not precio_oferta or precio_anterior <= 0:
+        return None
+    if precio_oferta >= precio_anterior:
+        return None
+    return round((1 - precio_oferta / precio_anterior) * 100)
+
+
+def formatear_precio(valor: float | None) -> str:
+    if valor is None:
+        return ""
+    return f"{valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") + " €"
+
+
+def formatear_mensaje_html(oferta: Oferta) -> str:
+    titulo = html.escape(oferta.titulo)
+    descuento = calcular_descuento(oferta.precio_anterior, oferta.precio_oferta)
+
+    lineas = [f"🔥 <b>{titulo}</b>", ""]
+
+    if oferta.precio_oferta is not None and oferta.precio_anterior is not None:
+        lineas.append(
+            f"🏷️ Precio: <s>{formatear_precio(oferta.precio_anterior)}</s> "
+            f"→ <b>{formatear_precio(oferta.precio_oferta)}</b>"
+        )
+    elif oferta.precio_oferta is not None:
+        lineas.append(f"🏷️ Precio: <b>{formatear_precio(oferta.precio_oferta)}</b>")
+
+    if descuento:
+        lineas.append(f"💸 <b>¡-{descuento}% de descuento!</b>")
+
+    if oferta.cupon:
+        lineas.append(f"🎟️ Cupón: <code>{html.escape(oferta.cupon)}</code>")
+
+    if descuento and descuento >= 50:
+        lineas.append("")
+        lineas.append("⚡ ¡Chollo histórico! ¡Corre antes de que se acabe! ⚡")
+
+    return "\n".join(lineas).strip()
+
+
+# ---------------------------------------------------------------------------
+# Filtro estricto final: solo se publica si el enlace FINAL es de Amazon ES/FR/IT
+# (o un amzn.to que redirija a uno de ellos, ya resuelto) y lleva exactamente
+# `tag=<AMAZON_TAG>` (un solo valor, el nuestro). Todo lo demas se descarta.
+# ---------------------------------------------------------------------------
+DOMINIOS_AMAZON_FINALES = ("amazon.es", "amazon.fr", "amazon.it")
+
+
+def _host(url: str) -> str:
+    try:
+        return (urlparse(url).hostname or "").lower().removeprefix("www.")
+    except Exception:
+        return ""
+
+
+def _host_pertenece(host: str, dominios: tuple[str, ...]) -> bool:
+    return any(host == d or host.endswith("." + d) for d in dominios)
+
+
+def resolver_enlace_corto(url: str) -> str | None:
+    """Sigue la redireccion de un amzn.to y devuelve la URL final (o None)."""
+    try:
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "Mozilla/5.0 (bot-ofertas-telegram)"}, method="GET"
+        )
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.geturl()
+    except Exception:
+        return None
+
+
+def enlace_final_valido(url: str | None) -> bool:
+    if not url:
+        return False
+    if not _host_pertenece(_host(url), DOMINIOS_AMAZON_FINALES):
+        return False
+    tags = [v for k, v in parse_qsl(urlparse(url).query, keep_blank_values=True) if k.lower() == "tag"]
+    return tags == [config.AMAZON_TAG]
+
+
+def oferta_atractiva(oferta: Oferta) -> bool:
+    """
+    Filtro de calidad: precio conocido y <= PRECIO_MAXIMO_EUR; si se conoce
+    el precio anterior, descuento >= DESCUENTO_MINIMO_PCT. Sin precio
+    conocido no se publica (nada de productos caros ni cebo).
+    """
+    precio = oferta.precio_oferta
+    if precio is None or precio <= 0 or precio > config.PRECIO_MAXIMO_EUR:
+        return False
+    descuento = calcular_descuento(oferta.precio_anterior, precio)
+    if descuento is not None and descuento < config.DESCUENTO_MINIMO_PCT:
+        return False
+    return True
+
+
+def preparar_enlace_final(enlace: str) -> str | None:
+    """
+    Devuelve el enlace listo para publicar SOLO si es Amazon permitido con
+    nuestro tag correctamente aplicado; en cualquier otro caso, None
+    (la oferta se descarta y nunca se publica).
+    """
+    if not enlace:
+        return None
+    url = procesar_enlace(enlace)
+    if _host_pertenece(_host(url), ("amzn.to",)):
+        resuelto = resolver_enlace_corto(url)
+        if not resuelto:
+            return None
+        url = procesar_enlace(resuelto)
+    return url if enlace_final_valido(url) else None
+
+
+def boton_ver_oferta(oferta: Oferta, url_final: str | None = None) -> dict:
+    return {
+        "inline_keyboard": [
+            [{"text": "🛒 VER OFERTA", "url": url_final or procesar_enlace(oferta.enlace)}]
+        ]
+    }
+
+
+# ---------------------------------------------------------------------------
+# Envío a Telegram (solo stdlib: funciona sin instalar nada)
+# ---------------------------------------------------------------------------
+def _llamar_api(metodo: str, payload: dict) -> dict:
+    url = f"https://api.telegram.org/bot{config.TELEGRAM_BOT_TOKEN}/{metodo}"
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        detalle = e.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Telegram devolvió HTTP {e.code}: {detalle}") from e
+
+
+def enviar_oferta(oferta: Oferta, url_final: str | None = None) -> None:
+    texto = formatear_mensaje_html(oferta)
+    base = {
+        "chat_id": config.TELEGRAM_CHANNEL_ID,
+        "reply_markup": boton_ver_oferta(oferta, url_final),
+    }
+    if oferta.imagen_url:
+        _llamar_api("sendPhoto", {**base, "photo": oferta.imagen_url, "caption": texto, "parse_mode": "HTML"})
+    else:
+        _llamar_api("sendMessage", {**base, "text": texto, "parse_mode": "HTML"})
+
+
+# ---------------------------------------------------------------------------
+# Programa principal
+# ---------------------------------------------------------------------------
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Publica ofertas nuevas en tu canal de Telegram.")
+    parser.add_argument("--dry-run", action="store_true", help="No envía nada: solo muestra qué enviaría")
+    parser.add_argument("--solo-manual", action="store_true", help="Solo leer cola_ofertas.json")
+    parser.add_argument("--solo-rss", action="store_true", help="Solo leer los feeds RSS")
+    parser.add_argument("--limpiar-cola", action="store_true", help="Quitar de la cola lo ya publicado")
+    args = parser.parse_args(argv)
+
+    if not args.dry_run:
+        if not config.TELEGRAM_BOT_TOKEN:
+            print("❌ Falta TELEGRAM_BOT_TOKEN en config.py (o en la variable de entorno).")
+            print("   Crea el bot con @BotFather y pega el token en config.py.")
+            return 1
+        if not config.TELEGRAM_CHANNEL_ID:
+            print("❌ Falta TELEGRAM_CHANNEL_ID en config.py (ej. @micanal).")
+            return 1
+
+    ofertas = obtener_todas_ofertas(
+        incluir_rss=not args.solo_manual,
+        incluir_manual=not args.solo_rss,
+    )
+    historial = cargar_historial()
+    nuevas = [o for o in ofertas if o.id not in historial]
+
+    print(f"🔎 Ofertas encontradas: {len(ofertas)} | nuevas: {len(nuevas)}")
+    if not nuevas:
+        print("✅ Nada nuevo que publicar.")
+        return 0
+
+    publicadas: list[Oferta] = []
+    descartadas = 0
+    mostradas = 0
+    for oferta in nuevas:
+        if not args.dry_run and len(publicadas) >= config.MAX_POR_EJECUCION:
+            break
+        if args.dry_run and mostradas >= config.MAX_POR_EJECUCION:
+            break
+        # Filtro estricto: sin enlace final Amazon permitido con nuestro tag
+        # correcto, la oferta se descarta y nunca se publica.
+        enlace_final = preparar_enlace_final(oferta.enlace)
+        if enlace_final is None:
+            descartadas += 1
+            print(f"🚫 Descartada (sin Amazon ES/FR/IT + tag validos): {oferta.titulo[:70]}")
+            continue
+        if not oferta_atractiva(oferta):
+            descartadas += 1
+            dto = calcular_descuento(oferta.precio_anterior, oferta.precio_oferta)
+            print(f"🚫 Descartada (no atractiva: precio={oferta.precio_oferta} dto={dto}%): {oferta.titulo[:60]}")
+            continue
+        if args.dry_run:
+            print("\n--- DRY-RUN (no se envía) ---")
+            print(formatear_mensaje_html(oferta))
+            print(f"🔗 Botón VER OFERTA → {enlace_final}")
+            print(f"🖼️ Imagen: {oferta.imagen_url}")
+            mostradas += 1
+            continue
+        try:
+            enviar_oferta(oferta, enlace_final)
+        except Exception as e:
+            print(f"❌ Error publicando «{oferta.titulo}»: {e}")
+            continue
+        print(f"✅ Publicada: {oferta.titulo}")
+        historial.add(oferta.id)
+        publicadas.append(oferta)
+        guardar_historial(historial)  # guardar tras cada envío por si se corta
+    print(f"🚫 Descartadas por filtro Amazon+tag: {descartadas}")
+
+    if args.limpiar_cola and publicadas:
+        quitar_de_cola(publicadas)
+        print("🧹 Cola limpiada.")
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

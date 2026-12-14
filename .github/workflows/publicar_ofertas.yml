@@ -1,0 +1,57 @@
+name: Publicar ofertas en Telegram
+
+# Ejecuta el bot de ofertas cada hora y tras cada ejecucion guarda el
+# historial.json actualizado de vuelta en el repositorio, para que ninguna
+# oferta se repita en la siguiente ejecucion.
+# Secretos necesarios en Settings > Secrets and variables > Actions:
+#   TELEGRAM_BOT_TOKEN    (token de @BotFather)
+#   TELEGRAM_CHANNEL_ID   (canal, ej. @NOVASHOPOFICIAL; si falta, config.py usa ese defecto)
+
+on:
+  schedule:
+    - cron: '0 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publicar-ofertas
+  cancel-in-progress: false
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout del repositorio
+        uses: actions/checkout@v4
+
+      - name: Instalar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r bot_ofertas_telegram/requirements.txt
+
+      - name: Publicar ofertas
+        working-directory: bot_ofertas_telegram
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
+        run: python publicar.py
+
+      - name: Guardar historial actualizado
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bot_ofertas_telegram/historial.json
+          if git diff --cached --quiet; then
+            echo "Sin cambios en historial.json"
+          else
+            git commit -m "chore(bot): actualizar historial de ofertas [skip ci]"
+            git push
+          fi
