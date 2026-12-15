@@ -45,6 +45,43 @@ class TestEtiquetaYMensaje(unittest.TestCase):
         self.assertNotIn("<s>", mensaje)
 
 
+class TestHashtagsYPie(unittest.TestCase):
+    def test_siempre_incluye_hashtags_base(self):
+        linea = publicar.hashtags_para_oferta(oferta_ejemplo(titulo="Producto cualquiera XYZ"))
+        for tag in ("#Chollos", "#OfertasAmazon", "#Descuentos", "#Promocoes"):
+            self.assertIn(tag, linea)
+
+    def test_hashtags_segun_producto_es_y_pt(self):
+        linea = publicar.hashtags_para_oferta(oferta_ejemplo())  # LEGO (juguetes)
+        for tag in ("#Juguetes", "#Brinquedos", "#LEGO", "#Navidad", "#Natal"):
+            self.assertIn(tag, linea)
+        # Sin repetidos
+        tags = linea.split()
+        self.assertEqual(len(tags), len(set(tags)))
+        self.assertLessEqual(len(tags), 10)
+
+        tecnologia = publicar.hashtags_para_oferta(
+            oferta_ejemplo(titulo="Auriculares Bluetooth con cancelación de ruido")
+        )
+        for tag in ("#Tecnologia", "#Auriculares", "#FonesDeOuvido"):
+            self.assertIn(tag, tecnologia)
+
+        hogar = publicar.hashtags_para_oferta(
+            oferta_ejemplo(titulo="Robot de cocina multifunción para el hogar")
+        )
+        for tag in ("#Hogar", "#Cocina", "#Cozinha"):
+            self.assertIn(tag, hogar)
+
+    def test_mensaje_termina_en_hashtags_y_pie(self):
+        mensaje = publicar.formatear_mensaje_html(oferta_ejemplo())
+        canal = publicar.config.TELEGRAM_CHANNEL_ID or "@NOVASHOPOFICIAL"
+        self.assertTrue(mensaje.endswith(f"📲 Más chollos diarios en {canal}"))
+        self.assertIn("#Chollos #OfertasAmazon #Descuentos #Promocoes", mensaje)
+        # La línea de hashtags va justo antes del pie
+        lineas = mensaje.splitlines()
+        self.assertTrue(lineas[-2].startswith("#Chollos"))
+
+
 class TestExtraccionPrecios(unittest.TestCase):
     def test_titulo_blogdechollos_no_confunde_ahorro_con_precio(self):
         titulo = "Citizen Racing Chronograph: 177,31€ en Amazon, 39,50€ menos que antes"

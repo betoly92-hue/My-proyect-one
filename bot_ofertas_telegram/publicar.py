@@ -85,6 +85,55 @@ def etiqueta_descuento(descuento: int | None) -> str | None:
     return "💸 OFERTA AMAZON"
 
 
+# Hashtags fijos de posicionamiento (buscador global de Telegram), en
+# español y portugués. A estos se añaden los específicos del producto.
+HASHTAGS_BASE = ("#Chollos", "#OfertasAmazon", "#Descuentos", "#Promocoes")
+
+_HASHTAGS_POR_CATEGORIA = (
+    ("Juguetes", ("#Juguetes", "#Brinquedos", "#Navidad", "#Natal")),
+    ("Tecnología", ("#Tecnologia", "#Electronica", "#Eletronicos", "#Gadgets")),
+    ("Hogar", ("#Hogar", "#Casa", "#Cocina", "#Cozinha", "#Lar")),
+    ("Regalo", ("#Regalos", "#Navidad", "#Natal", "#Presentes")),
+)
+
+_HASHTAGS_POR_PALABRA = (
+    (("lego",), ("#LEGO",)),
+    (("auricular",), ("#Auriculares", "#FonesDeOuvido")),
+    (("nintendo", "playstation", "ps5", "xbox", "videojuego", "consola"), ("#Gaming", "#Videojuegos", "#Jogos")),
+    (("perfume", "eau de toilette"), ("#Perfumes", "#Beleza")),
+    (("zapatilla",), ("#Zapatillas", "#Moda")),
+    (("smartphone", "móvil", "movil"), ("#Movil", "#Celular")),
+    (("fire tv", "smart tv", "televisión", "television"), ("#SmartTV",)),
+    (("aspirador",), ("#Limpieza", "#Limpeza")),
+    (("cafetera", "airfryer", "freidora", "robot de cocina"), ("#Cocina", "#Cozinha")),
+    (("cerveza",), ("#Cervezas", "#Cerveja")),
+)
+
+
+def hashtags_para_oferta(oferta: Oferta) -> str:
+    """
+    Línea de hashtags para el buscador global de Telegram: siempre los base
+    (#Chollos #OfertasAmazon #Descuentos #Promocoes) más los relevantes del
+    producto en español y portugués, sin repetidos (máx. 10).
+    """
+    tags: list[str] = list(HASHTAGS_BASE)
+    texto = (oferta.categoria + " " + oferta.titulo).lower()
+    categoria = detectar_categoria_navidad(oferta.categoria + " " + oferta.titulo) or ""
+    for clave, extra in _HASHTAGS_POR_CATEGORIA:
+        if clave.lower() in categoria.lower():
+            tags.extend(extra)
+    for palabras, extra in _HASHTAGS_POR_PALABRA:
+        if any(palabra in texto for palabra in palabras):
+            tags.extend(extra)
+    return " ".join(dict.fromkeys(tags))[:1000]
+
+
+def pie_mensaje() -> str:
+    """Pie discreto que invita a compartir y unirse al canal."""
+    canal = config.TELEGRAM_CHANNEL_ID or "@NOVASHOPOFICIAL"
+    return f"📲 Más chollos diarios en {canal}"
+
+
 def formatear_mensaje_html(oferta: Oferta) -> str:
     titulo = html.escape(oferta.titulo)
     descuento = calcular_descuento(oferta.precio_anterior, oferta.precio_oferta)
@@ -125,12 +174,17 @@ def formatear_mensaje_html(oferta: Oferta) -> str:
         lineas.append("⚡ ¡Chollo histórico! ¡Corre antes de que se acabe! ⚡")
 
     if oferta.doble_descuento:
-        # Última línea del texto: queda justo antes del botón VER OFERTA.
         lineas.append("")
         lineas.append(
             "💡 <b>Truco:</b> Recuerda marcar la casilla de <b>Aplicar cupón</b> "
             "o introducir el código antes de pagar para llevarte el descuento extra."
         )
+
+    # Cierre SEO: hashtags (ES/PT, para el buscador global de Telegram) y
+    # pie discreto de invitación al canal, justo antes del botón VER OFERTA.
+    lineas.append("")
+    lineas.append(hashtags_para_oferta(oferta))
+    lineas.append(pie_mensaje())
 
     return "\n".join(lineas).strip()
 
