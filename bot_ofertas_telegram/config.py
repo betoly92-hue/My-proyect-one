@@ -67,10 +67,30 @@ HACOO_CODIGO_REFERIDO = os.environ.get("HACOO_CODIGO_REFERIDO", "")
 # ---------------------------------------------------------------------------
 # Feeds públicos de chollos. Puedes añadir o quitar los que quieras.
 RSS_FEEDS = [
-    # Chollometro (España): /rss redirige a /rss/nuevos (la antigua /feed da 404)
+    # Chollometro (España): /rss redirige a /rss/nuevos (la antigua /feed da 404).
+    # No publica un feed RSS solo de la categoría Amazon (las rutas probadas
+    # /rss/amazon, /rss/nuevos/amazon dan 404), así que se lee el general y
+    # buscador.py se queda solo con los items cuyo enlace directo es de
+    # Amazon (resuelto vía su endpoint /visit), con su ASIN.
     "https://www.chollometro.com/rss/nuevos",
+    # Blogdechollos: tampoco tiene feed por categoría Amazon (/category/.../feed
+    # y /tag/amazon/feed dan 404); su feed general ya es casi todo ofertas de
+    # Amazon y el enlace directo se rescata con /salir/<id>/.
+    "https://www.blogdechollos.com/feed/",
+    # Ofertitas: ídem, sin feed por categoría "Amazon España" (404); el ASIN
+    # se rescata de /tienda/?asin=<ASIN> en la página de cada oferta.
+    "https://www.ofertitas.es/feed/",
     # Chollometro Portugal: sin feed publico localizado (los candidatos dan 404);
     # si encuentras uno valido, añádelo aqui.
+]
+
+# Feeds extra sin tocar el código: separados por comas en la variable de
+# entorno RSS_FEEDS_EXTRA (útil si un día aparece un feed por categoría
+# Amazon de alguna de estas webs, o quieres añadir otra fuente).
+RSS_FEEDS += [
+    url.strip()
+    for url in os.getenv("RSS_FEEDS_EXTRA", "").split(",")
+    if url.strip()
 ]
 
 # Archivos locales (relativos a esta carpeta)

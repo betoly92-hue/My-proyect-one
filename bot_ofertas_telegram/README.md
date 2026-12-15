@@ -2,12 +2,24 @@
 
 Publica automáticamente chollos en tu canal público de Telegram:
 
-- Lee ofertas de **feeds RSS públicos** (Chollometro ES/PT, configurable en `config.py`).
+- Lee ofertas de **feeds RSS públicos**: Chollometro, Blogdechollos y Ofertitas
+  (lista `RSS_FEEDS` en `config.py`; ninguna de las tres publica feed por
+  categoría Amazon — verificado que esas rutas dan 404 —, así que se lee el
+  feed general y el bot se queda solo con lo de Amazon, rescatando el ASIN
+  de cada sitio: `/visit` en Chollometro, `/salir/<id>/` en Blogdechollos y
+  `/tienda/?asin=` en Ofertitas). Puedes añadir más feeds con la variable
+  de entorno `RSS_FEEDS_EXTRA` (separados por comas).
+- Prioriza lo de **Navidad** (regalos, tecnología, hogar y juguetes) y, dentro
+  de cada grupo, el mayor descuento.
 - Acepta **ofertas manuales** pegadas a mano en `cola_ofertas.json`.
 - Añade **automáticamente tu etiqueta de afiliado de Amazon** (`?tag=novashop0f2-21`).
 - Soporta enlaces de referido de **Temu, Shein y Hacoo** (configurables).
-- Formatea mensajes bonitos en HTML con emojis, precio en €, % de descuento
-  y botón inline **🛒 VER OFERTA**.
+- Formatea mensajes bonitos en HTML con etiqueta según descuento
+  (`🔥 CHOLLAZO NAVIDAD` si es ≥40%, `⚡ OFERTA FLASH AMAZON` si es ≥30%),
+  precio anterior tachado, precio actual y ahorro exacto en € y %, y botón
+  inline **🛒 VER OFERTA**.
+- Si en una ejecución horaria no hay ofertas nuevas de Amazon, termina sin
+  error y espera a la siguiente hora.
 - **No repite ofertas**: guarda los IDs ya publicados en `historial.json`.
 
 ```

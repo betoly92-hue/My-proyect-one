@@ -26,7 +26,7 @@ from urllib.parse import parse_qsl, urlparse
 
 import config
 from afiliados import procesar_enlace
-from buscador import Oferta, obtener_todas_ofertas, quitar_de_cola
+from buscador import Oferta, detectar_categoria_navidad, obtener_todas_ofertas, quitar_de_cola
 
 # ---------------------------------------------------------------------------
 # Historial anti-duplicados
@@ -64,22 +64,52 @@ def formatear_precio(valor: float | None) -> str:
     return f"{valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") + " €"
 
 
+def calcular_ahorro(precio_anterior: float | None, precio_oferta: float | None) -> float | None:
+    """Euros exactos que se ahorra (precio anterior tachado - precio actual)."""
+    if precio_anterior is None or precio_oferta is None:
+        return None
+    if precio_oferta >= precio_anterior:
+        return None
+    return round(precio_anterior - precio_oferta, 2)
+
+
+def etiqueta_descuento(descuento: int | None) -> str | None:
+    """Etiqueta llamativa según el descuento; None si no se conoce."""
+    if descuento is None:
+        return None
+    if descuento >= 40:
+        return "🔥 CHOLLAZO NAVIDAD"
+    if descuento >= 30:
+        return "⚡ OFERTA FLASH AMAZON"
+    return "💸 OFERTA AMAZON"
+
+
 def formatear_mensaje_html(oferta: Oferta) -> str:
     titulo = html.escape(oferta.titulo)
     descuento = calcular_descuento(oferta.precio_anterior, oferta.precio_oferta)
+    ahorro = calcular_ahorro(oferta.precio_anterior, oferta.precio_oferta)
+    etiqueta = etiqueta_descuento(descuento)
+    categoria = detectar_categoria_navidad(oferta.categoria + " " + oferta.titulo)
 
-    lineas = [f"🔥 <b>{titulo}</b>", ""]
+    lineas: list[str] = []
+    if etiqueta:
+        lineas.append(f"<b>{etiqueta}</b>")
+    lineas.append(f"🎁 <b>{titulo}</b>")
+    if categoria:
+        lineas.append(categoria)
+    lineas.append("")
 
     if oferta.precio_oferta is not None and oferta.precio_anterior is not None:
         lineas.append(
             f"🏷️ Precio: <s>{formatear_precio(oferta.precio_anterior)}</s> "
             f"→ <b>{formatear_precio(oferta.precio_oferta)}</b>"
         )
+        if ahorro is not None and descuento:
+            lineas.append(f"💸 <b>Ahorras {formatear_precio(ahorro)} (-{descuento}%)</b>")
     elif oferta.precio_oferta is not None:
         lineas.append(f"🏷️ Precio: <b>{formatear_precio(oferta.precio_oferta)}</b>")
-
-    if descuento:
-        lineas.append(f"💸 <b>¡-{descuento}% de descuento!</b>")
+        if descuento:
+            lineas.append(f"💸 <b>¡-{descuento}% de descuento!</b>")
 
     if oferta.cupon:
         lineas.append(f"🎟️ Cupón: <code>{html.escape(oferta.cupon)}</code>")
@@ -213,15 +243,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--limpiar-cola", action="store_true", help="Quitar de la cola lo ya publicado")
     args = parser.parse_args(argv)
 
-    if not args.dry_run:
-        if not config.TELEGRAM_BOT_TOKEN:
-            print("❌ Falta TELEGRAM_BOT_TOKEN en config.py (o en la variable de entorno).")
-            print("   Crea el bot con @BotFather y pega el token en config.py.")
-            return 1
-        if not config.TELEGRAM_CHANNEL_ID:
-            print("❌ Falta TELEGRAM_CHANNEL_ID en config.py (ej. @micanal).")
-            return 1
-
     ofertas = obtener_todas_ofertas(
         incluir_rss=not args.solo_manual,
         incluir_manual=not args.solo_rss,
@@ -231,13 +252,26 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"🔎 Ofertas encontradas: {len(ofertas)} | nuevas: {len(nuevas)}")
     if not nuevas:
-        print("✅ Nada nuevo que publicar.")
+        # Ejecución horaria sin novedades (los feeds no traen ofertas nuevas
+        # de Amazon): terminar bien, sin error, y esperar a la siguiente hora.
+        print("✅ Sin ofertas nuevas de Amazon en esta ejecución: nada que publicar, espero a la siguiente hora.")
         return 0
+
+    if not args.dry_run:
+        if not config.TELEGRAM_BOT_TOKEN:
+            print("❌ Falta TELEGRAM_BOT_TOKEN en config.py (o en la variable de entorno).")
+            print("   Crea el bot con @BotFather y pega el token en config.py.")
+            return 1
+        if not config.TELEGRAM_CHANNEL_ID:
+            print("❌ Falta TELEGRAM_CHANNEL_ID en config.py (ej. @micanal).")
+            return 1
 
     publicadas: list[Oferta] = []
     descartadas = 0
     mostradas = 0
     for oferta in nuevas:
+        if oferta.id in historial:
+            continue  # duplicado dentro de esta misma ejecución (mismo ASIN)
         if not args.dry_run and len(publicadas) >= config.MAX_POR_EJECUCION:
             break
         if args.dry_run and mostradas >= config.MAX_POR_EJECUCION:

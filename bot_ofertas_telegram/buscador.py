@@ -3,7 +3,10 @@
 Buscador de ofertas.
 
 Fuentes:
-  1) Feeds RSS públicos de chollos (Chollometro, etc. — ver config.RSS_FEEDS).
+  1) Feeds RSS públicos de chollos (Chollometro, Blogdechollos, Ofertitas —
+     ver config.RSS_FEEDS). De cada item se rescata el enlace directo a
+     Amazon con su ASIN (mecanismo propio de cada sitio, ver
+     `obtener_enlace_directo`); lo que no es de Amazon se descarta aquí.
   2) Archivo local `cola_ofertas.json` con ofertas manuales pegadas a mano.
 
 Formato de cada oferta manual en cola_ofertas.json:
@@ -41,6 +44,7 @@ class Oferta:
     cupon: str | None = None
     imagen_url: str | None = None
     fuente: str = "manual"
+    categoria: str = ""
     id: str = field(default="")
 
     def __post_init__(self):
@@ -80,9 +84,44 @@ def _a_float(valor) -> float | None:
         return None
 
 
+# Importes que son un AHORRO, no un precio: "39,50€ menos que antes",
+# "9,49€ de ahorro". Hay que quitarlos antes de buscar precios, o el
+# segundo importe se confunde con el precio de oferta.
+_AHORRO_RE = re.compile(
+    r"(\d{1,3}(?:[.\s]\d{3})*(?:,\d{2}|\.\d{2})|\d+(?:[.,]\d{1,2})?)\s*€\s*"
+    r"(?:de\s+ahorro|menos(?:\s+que\s+antes)?|de\s+descuento)",
+    re.IGNORECASE,
+)
+_PCT_RES = (
+    re.compile(r"\(\s*-\s*(\d{1,3})\s*%\)"),          # (-40%)
+    re.compile(r"-(\d{1,3})\s*%"),
+    re.compile(r"(\d{1,3})\s*%\s*de\s+descuento"),
+    re.compile(r"(\d{1,3})\s*%\s*menos"),
+    re.compile(r"ahorra\w*\s*(?:un\s+)?(\d{1,3})\s*%", re.IGNORECASE),
+    # Fallback: "recorta un 32% en Amazon y se queda en 74,30€"
+    re.compile(r"(\d{1,3})\s*%"),
+)
+
+
+def extraer_ahorro_eur(texto: str) -> float | None:
+    """Euros ahorrados tal cual vienen en el título: '39,50€ menos que antes'."""
+    m = _AHORRO_RE.search(texto or "")
+    return _a_float(m.group(1)) if m else None
+
+
+def extraer_descuento_pct(texto: str) -> int | None:
+    """Porcentaje de descuento del título: '(-40%)', 'un 32% menos', etc."""
+    for patron in _PCT_RES:
+        m = patron.search(texto or "")
+        if m and 0 < int(m.group(1)) < 100:
+            return int(m.group(1))
+    return None
+
+
 def extraer_precios_del_titulo(titulo: str) -> tuple[float | None, float | None]:
     """Chollometro pone el precio en el título: 'Producto - 29,99€ en Amazon'."""
-    encontrados = PRECIO_RE.findall(titulo or "")
+    limpio = _AHORRO_RE.sub("", titulo or "")
+    encontrados = PRECIO_RE.findall(limpio)
     precios = [_a_float(p) for p in encontrados]
     precios = [p for p in precios if p is not None]
     if not precios:
@@ -129,6 +168,7 @@ def leer_cola_manual(path: str | None = None) -> list[Oferta]:
                 cupon=(str(item["cupon"]) if item.get("cupon") else None),
                 imagen_url=item.get("imagen_url") or None,
                 fuente=item.get("fuente", "manual"),
+                categoria=str(item.get("categoria") or ""),
             )
         )
     return ofertas
@@ -248,20 +288,74 @@ def resolver_enlace_visit(enlace_feed: str) -> str | None:
     return None
 
 
-def obtener_enlace_directo(enlace_feed: str, texto_html: str) -> str | None:
+def resolver_enlace_salir(enlace_feed: str) -> str | None:
+    """
+    Blogdechollos: /salir/<id>/ redirige (siguiendo la cadena) al producto
+    de Amazon, p. ej. amazon.es/dp/B09JX6B1G8?tag=bdc06b-21. Devolvemos la
+    URL final si es de un dominio Amazon permitido.
+    """
+    thread_id = _extraer_id_hilo(enlace_feed)
+    if not thread_id:
+        return None
+    url_salir = f"https://www.blogdechollos.com/salir/{thread_id}/"
+    req = Request(url_salir, headers={"User-Agent": "Mozilla/5.0 (bot-ofertas-telegram)"})
+    try:
+        with urlopen(req, timeout=20) as r:
+            final = r.geturl()
+    except Exception:
+        return None
+    return final if es_dominio_amazon_permitido(final) else None
+
+
+def resolver_enlace_ofertitas(enlace_feed: str) -> str | None:
+    """
+    Ofertitas: su página de detalle enlaza la compra con /tienda/?asin=<ASIN>
+    (y también con amazon.es/dp/<ASIN>). El primer ASIN de la página es el
+    producto de la oferta (los siguientes son recomendaciones). Construimos
+    el enlace canónico https://www.amazon.es/dp/<ASIN>.
+    """
+    req = Request(enlace_feed, headers={"User-Agent": "Mozilla/5.0 (bot-ofertas-telegram)"})
+    try:
+        with urlopen(req, timeout=20) as r:
+            html = r.read().decode("utf-8", errors="replace")
+    except Exception:
+        return None
+    m = re.search(r"/tienda/\?asin=([A-Z0-9]{10})", html, re.IGNORECASE)
+    if not m:
+        m = _ASIN_RE.search(html)
+    return f"https://www.amazon.es/dp/{m.group(1).upper()}" if m else None
+
+
+def obtener_enlace_directo(
+    enlace_feed: str,
+    texto_html: str,
+    categorias: list[str] | None = None,
+) -> str | None:
     """
     Enlace directo a Amazon de una oferta del feed, por orden:
     1) href a Amazon permitido en el HTML del item;
-    2) endpoint /visit de Pepper usando el ID del hilo.
+    2) mecanismo de salida propio de cada sitio, según su dominio:
+       Chollometro -> /visit de Pepper; Blogdechollos -> /salir/<id>/;
+       Ofertitas -> ASIN de su página de detalle (solo si el item está
+       categorizado como de Amazon, para no descargar páginas en vano).
     Solo devuelve URLs de dominios permitidos; None si no se puede extraer.
     """
     directo = extraer_enlace_amazon(texto_html)
     if directo:
         return directo
-    resuelto = resolver_enlace_visit(enlace_feed)
-    if resuelto and es_dominio_amazon_permitido(resuelto):
-        return resuelto
-    return None
+    host = _host(enlace_feed)
+    resuelto: str | None = None
+    if host.endswith("blogdechollos.com"):
+        resuelto = resolver_enlace_salir(enlace_feed)
+    elif host.endswith("ofertitas.es"):
+        texto = " ".join(categorias or []).lower()
+        if "amazon" in texto or not categorias:
+            resuelto = resolver_enlace_ofertitas(enlace_feed)
+    elif host.endswith("chollometro.com"):
+        resuelto = resolver_enlace_visit(enlace_feed)
+    else:
+        resuelto = resolver_enlace_visit(enlace_feed)
+    return resuelto if resuelto and es_dominio_amazon_permitido(resuelto) else None
 
 
 _ASIN_RE = re.compile(r"/(?:dp|gp/product)/([A-Z0-9]{10})", re.IGNORECASE)
@@ -293,6 +387,119 @@ def extraer_precio_anterior(texto_html: str) -> float | None:
     return _a_float(precios[0]) if precios else None
 
 
+# ---------------------------------------------------------------------------
+# Categorías prioritarias de Navidad (regalos, tecnología, hogar, juguetes).
+# Se usan para ordenar las ofertas del RSS (primero las prioritarias y con
+# mayor descuento) y para etiquetarlas en el mensaje de Telegram.
+# ---------------------------------------------------------------------------
+CATEGORIAS_NAVIDAD: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "🧸 Juguetes y niños",
+        (
+            "juguet", "lego", "puzzle", "funko", "peluche", "muñec", "muñecos",
+            "playmobil", "nerf", "juego de mesa", "juegos de mesa",
+        ),
+    ),
+    (
+        "📱 Tecnología",
+        (
+            "electrónic", "electronica", "auricular", "smartwatch", "reloj inteligente",
+            "móvil", "movil", "smartphone", "portátil", "portatil", "tablet",
+            "echo", "alexa", "fire tv", "firetv", "televisión", "television", " tv",
+            "consola", "nintendo", "playstation", " ps5", "xbox", "videojuego",
+            "gaming", "drone", "cámara", "camara", "altavoz", "teclado", "ratón",
+            "raton", "monitor", "smart tv",
+        ),
+    ),
+    (
+        "🏠 Hogar y cocina",
+        (
+            "hogar", "cocina", " airfryer", "freidora", "robot de cocina", "aspirador",
+            "cafetera", "sartén", "sarten", "edredón", "edredon", "almohada",
+            "colchón", "colchon", "lámpara", "lampara", "jardín", "jardin", "casa",
+        ),
+    ),
+    (
+        "🎄 Regalo de Navidad",
+        ("navidad", "regalo", "gift"),
+    ),
+)
+
+
+def detectar_categoria_navidad(texto: str) -> str | None:
+    """Etiqueta de Navidad si el texto (título/categorías) encaja; si no, None."""
+    t = f" {(texto or "").lower()} "
+    for etiqueta, palabras in CATEGORIAS_NAVIDAD:
+        if any(palabra in t for palabra in palabras):
+            return etiqueta
+    return None
+
+
+def descuento_pct(oferta: Oferta) -> int | None:
+    """% de descuento derivado de los precios (para ordenar y para el mensaje)."""
+    if not oferta.precio_anterior or not oferta.precio_oferta:
+        return None
+    if oferta.precio_oferta >= oferta.precio_anterior:
+        return None
+    return round((1 - oferta.precio_oferta / oferta.precio_anterior) * 100)
+
+
+def _procesar_item(
+    *,
+    titulo: str,
+    enlace: str,
+    html_resumen: str,
+    html_completo: str,
+    imagenes: list[str | None],
+    categorias: list[str],
+    merchant: str,
+    url_feed: str,
+) -> Oferta | None:
+    """Convierte un item de cualquier feed en Oferta de Amazon, o None si no sirve."""
+    if not enlace or not titulo:
+        return None
+    hilo_id = _extraer_id_hilo(enlace)
+    # Tienda declarada por el feed (Chollometro): si no es Amazon y el HTML
+    # tampoco trae enlace directo a Amazon, ni intentarlo (ahorra peticiones).
+    if merchant and "amazon" not in merchant.lower() and not extraer_enlace_amazon(html_completo):
+        return None
+
+    precio_anterior, precio_oferta = extraer_precios_del_titulo(titulo)
+    if precio_oferta is None and html_resumen:
+        _, precio_oferta = extraer_precios_del_titulo(_texto_limpio(html_resumen))
+    if precio_anterior is None:
+        precio_anterior = extraer_precio_anterior(html_completo)
+    if precio_anterior is None and precio_oferta:
+        # Blogdechollos/Ofertitas no dan el precio anterior, pero sí el
+        # descuento ("un 32% menos", "(-40%)") o el ahorro en €: lo derivamos
+        # para poder mostrar precio tachado + ahorro exacto en Telegram.
+        ahorro = extraer_ahorro_eur(titulo)
+        pct = extraer_descuento_pct(titulo)
+        if ahorro:
+            precio_anterior = round(precio_oferta + ahorro, 2)
+        elif pct:
+            precio_anterior = round(precio_oferta / (1 - pct / 100), 2)
+
+    enlace_directo = obtener_enlace_directo(enlace, html_completo, categorias)
+    if enlace_directo:
+        enlace = enlace_directo
+    elif not es_dominio_amazon_permitido(enlace):
+        return None  # sin enlace directo a Amazon extraíble: descartar
+
+    imagen = next((i for i in imagenes if i), None)
+    categoria = detectar_categoria_navidad(" ".join([*categorias, titulo])) or (categorias[0] if categorias else "")
+    return Oferta(
+        titulo=unescape(titulo),
+        enlace=enlace,
+        precio_anterior=precio_anterior,
+        precio_oferta=precio_oferta,
+        imagen_url=imagen,
+        fuente=url_feed,
+        categoria=categoria,
+        id=id_canonico(enlace, hilo_id),
+    )
+
+
 def _leer_feed_con_feedparser(url_feed: str) -> list[Oferta]:
     import feedparser  # import perezoso: el bot funciona sin la librería
 
@@ -301,43 +508,36 @@ def _leer_feed_con_feedparser(url_feed: str) -> list[Oferta]:
     for entry in parsed.entries:
         enlace = entry.get("link", "")
         titulo = entry.get("title", "")
-        if not enlace or not titulo:
-            continue
         resumen_html = entry.get("summary", "") or entry.get("description", "")
         # HTML completo del item (content:encoded si existe) para buscar el
-        # enlace directo a Amazon; el enlace del feed apunta a Chollometro.
+        # enlace directo a Amazon; el enlace del feed apunta a la web origen.
         html_completo = resumen_html
         for bloque in entry.get("content", []) or []:
             if isinstance(bloque, dict) and bloque.get("value"):
                 html_completo += "\n" + bloque["value"]
-        hilo_id = _extraer_id_hilo(enlace)
-        enlace_directo = obtener_enlace_directo(enlace, html_completo)
-        if enlace_directo:
-            enlace = enlace_directo
-        elif not es_dominio_amazon_permitido(enlace):
-            continue  # sin enlace directo a Amazon extraible: descartar
-        imagen = _extraer_imagen_html(resumen_html)
-        if not imagen and entry.get("media_content"):
-            imagen = entry["media_content"][0].get("url")
-        if not imagen and entry.get("enclosures"):
-            imagen = entry["enclosures"][0].get("href")
-        precio_anterior, precio_oferta = extraer_precios_del_titulo(titulo)
-        # Chollometro a veces trae el precio solo en la descripción
-        if precio_oferta is None:
-            _, precio_oferta = extraer_precios_del_titulo(_texto_limpio(resumen_html))
-        if precio_anterior is None:
-            precio_anterior = extraer_precio_anterior(html_completo)
-        ofertas.append(
-            Oferta(
-                titulo=unescape(titulo),
-                enlace=enlace,
-                precio_anterior=precio_anterior,
-                precio_oferta=precio_oferta,
-                imagen_url=imagen,
-                fuente=url_feed,
-                id=id_canonico(enlace, hilo_id),
-            )
+        categorias = [
+            tag.get("term", "") for tag in entry.get("tags", []) or [] if isinstance(tag, dict)
+        ]
+        merchant = (
+            entry.get("pepper_merchant") or entry.get("merchant") or ""
         )
+        imagenes = [_extraer_imagen_html(resumen_html)]
+        if entry.get("media_content"):
+            imagenes.append(entry["media_content"][0].get("url"))
+        if entry.get("enclosures"):
+            imagenes.append(entry["enclosures"][0].get("href"))
+        oferta = _procesar_item(
+            titulo=titulo,
+            enlace=enlace,
+            html_resumen=resumen_html,
+            html_completo=html_completo,
+            imagenes=imagenes,
+            categorias=categorias,
+            merchant=str(merchant),
+            url_feed=url_feed,
+        )
+        if oferta:
+            ofertas.append(oferta)
     return ofertas
 
 
@@ -352,44 +552,39 @@ def _leer_feed_stdlib(url_feed: str) -> list[Oferta]:
 
         enlace = txt("link") or txt("guid")
         titulo = txt("title")
-        if not enlace or not titulo:
-            continue
         descripcion = txt("description")
         # content:encoded (namespace) trae el HTML completo con el enlace a Amazon
         html_completo = descripcion
         for el in item.iter():
             if el.tag.endswith("encoded") and el.text:
                 html_completo += "\n" + el.text
-        hilo_id = _extraer_id_hilo(enlace)
-        enlace_directo = obtener_enlace_directo(enlace, html_completo)
-        if enlace_directo:
-            enlace = enlace_directo
-        elif not es_dominio_amazon_permitido(enlace):
-            continue  # sin enlace directo a Amazon extraible: descartar
-        imagen = _extraer_imagen_html(descripcion)
-        # <media:content url="..."> (namespace variable: buscamos por sufijo)
-        if not imagen:
-            for el in item.iter():
-                if el.tag.endswith("content") and el.get("url"):
-                    imagen = el.get("url")
-                    break
-        precio_anterior, precio_oferta = extraer_precios_del_titulo(titulo)
-        if precio_oferta is None and descripcion:
-            # Ej. "129,99€ - Amazon ..." al principio de la descripcion
-            _, precio_oferta = extraer_precios_del_titulo(_texto_limpio(descripcion))
-        if precio_anterior is None:
-            precio_anterior = extraer_precio_anterior(html_completo)
-        ofertas.append(
-            Oferta(
-                titulo=unescape(titulo),
-                enlace=enlace,
-                precio_anterior=precio_anterior,
-                precio_oferta=precio_oferta,
-                imagen_url=imagen,
-                fuente=url_feed,
-                id=id_canonico(enlace, hilo_id),
-            )
+        categorias = [
+            (el.text or "").strip()
+            for el in item.findall("category")
+            if (el.text or "").strip()
+        ]
+        # <pepper:merchant>Amazon</pepper:merchant> o <media:content url="...">
+        # (namespaces variables: buscamos por sufijo del tag local).
+        merchant = ""
+        imagen_media = None
+        for el in item.iter():
+            local = el.tag.rsplit("}", 1)[-1]
+            if local == "merchant" and el.text:
+                merchant = el.text.strip()
+            elif local == "content" and el.get("url") and not imagen_media:
+                imagen_media = el.get("url")
+        oferta = _procesar_item(
+            titulo=titulo,
+            enlace=enlace,
+            html_resumen=descripcion,
+            html_completo=html_completo,
+            imagenes=[_extraer_imagen_html(descripcion), imagen_media],
+            categorias=categorias,
+            merchant=merchant,
+            url_feed=url_feed,
         )
+        if oferta:
+            ofertas.append(oferta)
     return ofertas
 
 
@@ -414,24 +609,46 @@ def leer_feed(url_feed: str) -> list[Oferta]:
 # ---------------------------------------------------------------------------
 # Combinación de fuentes
 # ---------------------------------------------------------------------------
+def _fusionar_si_falta(destino: Oferta, origen: Oferta) -> None:
+    """Rellena los huecos de una oferta con los datos de su duplicado en otro feed."""
+    for campo in ("precio_anterior", "precio_oferta", "imagen_url", "categoria"):
+        if not getattr(destino, campo) and getattr(origen, campo):
+            setattr(destino, campo, getattr(origen, campo))
+
+
 def obtener_todas_ofertas(incluir_rss: bool = True, incluir_manual: bool = True) -> list[Oferta]:
     """
-    Manuales primero (tú eliges qué va primero), luego RSS.
-    Se eliminan duplicados por enlace dentro de la misma ejecución.
+    Manuales primero (tú eliges qué va primero), luego RSS ordenado: primero
+    las categorías prioritarias de Navidad y dentro de cada grupo, mayor
+    descuento primero. Se eliminan duplicados por ID canónico (ASIN de
+    Amazon si se pudo extraer) dentro de la misma ejecución, fusionando
+    los datos que le falten a la primera copia. Sin ofertas devuelve [],
+    nunca lanza por un feed caído (ver `leer_feed`): la ejecución horaria
+    simplemente no publica nada y espera a la siguiente.
     """
     ofertas: list[Oferta] = []
-    vistos: set[str] = set()
+    por_id: dict[str, Oferta] = {}
 
     def anadir(lista: list[Oferta]):
         for o in lista:
-            clave = hashlib.sha1(o.enlace.encode("utf-8")).hexdigest()
-            if clave not in vistos:
-                vistos.add(clave)
+            clave = o.id or hashlib.sha1(o.enlace.encode("utf-8")).hexdigest()
+            if clave in por_id:
+                _fusionar_si_falta(por_id[clave], o)
+            else:
+                por_id[clave] = o
                 ofertas.append(o)
 
     if incluir_manual:
         anadir(leer_cola_manual())
     if incluir_rss:
+        rss: list[Oferta] = []
         for feed in config.RSS_FEEDS:
-            anadir(leer_feed(feed))
+            rss.extend(leer_feed(feed))
+        rss.sort(
+            key=lambda o: (
+                0 if detectar_categoria_navidad(o.categoria + " " + o.titulo) else 1,
+                -(descuento_pct(o) or 0),
+            )
+        )
+        anadir(rss)
     return ofertas
