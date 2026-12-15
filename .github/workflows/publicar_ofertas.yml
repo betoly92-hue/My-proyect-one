@@ -3,13 +3,17 @@ name: Publicar ofertas en Telegram
 # Ejecuta el bot de ofertas cada hora y tras cada ejecucion guarda el
 # historial.json actualizado de vuelta en el repositorio, para que ninguna
 # oferta se repita en la siguiente ejecucion.
+# El cron va al minuto 17 (no en :00): a la hora en punto GitHub tiene
+# muchisima congestión y las ejecuciones programadas se retrasan o se
+# pierden (paso el 2026-12-15: no hubo runs a las 01:02 ni 02:02 UTC);
+# en :17 es mucho más fiable y sigue siendo una vez por hora.
 # Secretos necesarios en Settings > Secrets and variables > Actions:
 #   TELEGRAM_BOT_TOKEN    (token de @BotFather)
 #   TELEGRAM_CHANNEL_ID   (canal, ej. @NOVASHOPOFICIAL; si falta, config.py usa ese defecto)
 
 on:
   schedule:
-    - cron: '0 * * * *'
+    - cron: '17 * * * *'
   workflow_dispatch:
 
 permissions:
