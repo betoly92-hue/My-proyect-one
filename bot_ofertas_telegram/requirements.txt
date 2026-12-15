@@ -5,3 +5,5 @@
 #   (hoy el envío usa urllib de la stdlib, sin dependencias).
 feedparser>=6.0.11
 requests>=2.32.0
+# Solo para instagram_kit/generar_post_ig.py (imagen vertical de Instagram):
+Pillow>=10.4

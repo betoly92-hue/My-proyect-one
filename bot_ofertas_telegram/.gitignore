@@ -4,3 +4,4 @@ bot.log
 # secreto (el token llega por variable de entorno / GitHub Secrets) y el
 # historial debe viajar en el repo para que el workflow anti-duplicados funcione.
 cola_ofertas.json
+instagram_kit/salida/
