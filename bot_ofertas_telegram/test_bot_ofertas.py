@@ -174,6 +174,96 @@ class TestDobleDescuento(unittest.TestCase):
         self.assertFalse(ofertas[1].doble_descuento)
 
 
+class TestRadarTelegram(unittest.TestCase):
+    HTML_EJEMPLO = """
+    <a href="https://www.amazon.es/Oral-B-Cepillo-Electrico/dp/B0C6M9XL5D?tag=otro-21&amp;smid=XYZ">ver</a>
+    <a href="https://amzn.to/abc1234">corto</a>
+    <a href="https://www.mediamarkt.es/producto/123">otra tienda</a>
+    <a href="https://www.amazon.es/gp/browse.html?node=1234">sin ASIN</a>
+    <a href="https://www.amazon.fr/dp/B0C6M9XL5D?tag=otro-21">duplicado</a>
+    """
+
+    def _resolver_falso(self, enlace):
+        return "https://www.amazon.es/Auriculares-Bluetooth-X/dp/B0EXAMPLE1?tag=otro-21"
+
+    def test_buscar_extrae_asin_y_reconstruye_url_limpia(self):
+        with (
+            mock.patch.object(buscador, "_obtener_html_canal", return_value=self.HTML_EJEMPLO),
+            mock.patch.object(buscador, "_resolver_enlace_corto", side_effect=self._resolver_falso),
+        ):
+            ofertas = buscador.buscar_en_canales_telegram(["chollosamazon"])
+        self.assertEqual(len(ofertas), 2)  # directo + corto; duplicado y sin ASIN fuera
+        por_asin = {o.id: o for o in ofertas}
+        directa = por_asin["asin:B0C6M9XL5D"]
+        self.assertEqual(
+            directa.enlace, f"https://www.amazon.es/dp/B0C6M9XL5D?tag={buscador.config.AMAZON_TAG}"
+        )
+        self.assertNotIn("smid", directa.enlace)
+        self.assertEqual(directa.titulo, "Oral B Cepillo Electrico")
+        self.assertEqual(directa.fuente, "telegram:chollosamazon")
+        self.assertIsNone(directa.imagen_url)  # nunca se copian imágenes del canal
+        corta = por_asin["asin:B0EXAMPLE1"]
+        self.assertEqual(corta.titulo, "Auriculares Bluetooth X")
+        self.assertEqual(
+            corta.enlace, f"https://www.amazon.es/dp/B0EXAMPLE1?tag={buscador.config.AMAZON_TAG}"
+        )
+
+    def test_sin_canales_no_hace_red_y_devuelve_vacio(self):
+        with mock.patch.object(buscador, "_obtener_html_canal") as obtener:
+            self.assertEqual(buscador.buscar_en_canales_telegram([]), [])
+        obtener.assert_not_called()
+
+    def test_canal_caido_no_aborta_el_resto(self):
+        def html_o_error(canal):
+            if canal == "canal_caido":
+                raise OSError("timeout")
+            return '<a href="https://www.amazon.es/dp/B0EXAMPLE9">x</a>'
+
+        with mock.patch.object(buscador, "_obtener_html_canal", side_effect=html_o_error):
+            ofertas = buscador.buscar_en_canales_telegram(["@canal_caido", "canal_ok"])
+        self.assertEqual([o.id for o in ofertas], ["asin:B0EXAMPLE9"])
+        self.assertEqual(ofertas[0].titulo, "Oferta en Amazon (B0EXAMPLE9)")  # sin slug: genérico
+
+    def test_oferta_radar_sin_precio_es_publicable_y_la_de_rss_no(self):
+        radar = Oferta(
+            titulo="Auriculares Bluetooth X",
+            enlace="https://www.amazon.es/dp/B0EXAMPLE1",
+            fuente="telegram:chollosamazon",
+        )
+        rss = Oferta(
+            titulo="Sin precio del feed",
+            enlace="https://www.amazon.es/dp/B0EXAMPLE2",
+            fuente="https://www.chollometro.com/rss/nuevos",
+        )
+        self.assertTrue(publicar.oferta_atractiva(radar))
+        self.assertFalse(publicar.oferta_atractiva(rss))
+
+
+class TestLimitePorEjecucion(unittest.TestCase):
+    def test_dry_run_respeta_max_publicaciones(self):
+        import contextlib
+        import io
+
+        ofertas = [
+            Oferta(
+                titulo=f"Producto {i}",
+                enlace=f"https://www.amazon.es/dp/B0TEST000{i}",
+                precio_anterior=59.99,
+                precio_oferta=29.99,
+            )
+            for i in range(1, 6)
+        ]
+        salida = io.StringIO()
+        with (
+            mock.patch.object(publicar, "obtener_todas_ofertas", return_value=ofertas),
+            mock.patch.object(publicar, "cargar_historial", return_value=set()),
+            mock.patch.object(publicar.config, "MAX_PUBLICACIONES_POR_EJECUCION", 2),
+            contextlib.redirect_stdout(salida),
+        ):
+            self.assertEqual(publicar.main(["--dry-run", "--solo-manual"]), 0)
+        self.assertEqual(salida.getvalue().count("DRY-RUN (no se envía)"), 2)
+
+
 class TestSinNovedades(unittest.TestCase):
     def test_main_sin_ofertas_nuevas_sale_bien_sin_token(self):
         with (
@@ -198,6 +288,7 @@ class TestSinNovedades(unittest.TestCase):
         with (
             mock.patch.object(buscador, "leer_cola_manual", return_value=[]),
             mock.patch.object(buscador, "leer_feed", side_effect=[[primera], [segunda]]),
+            mock.patch.object(buscador, "buscar_en_canales_telegram", return_value=[]),
             mock.patch.object(buscador.config, "RSS_FEEDS", ["feed1", "feed2"]),
         ):
             ofertas = buscador.obtener_todas_ofertas(incluir_manual=True, incluir_rss=True)

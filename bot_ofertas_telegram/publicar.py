@@ -178,10 +178,15 @@ def oferta_atractiva(oferta: Oferta) -> bool:
     """
     Filtro de calidad: precio conocido y <= PRECIO_MAXIMO_EUR; si se conoce
     el precio anterior, descuento >= DESCUENTO_MINIMO_PCT. Sin precio
-    conocido no se publica (nada de productos caros ni cebo).
+    conocido no se publica (nada de productos caros ni cebo), EXCEPTO las
+    ofertas del radar de canales públicos de Telegram (fuente
+    "telegram:..."), que no traen precio estructurado: esas entran igual
+    y quedan contenidas por el límite por ejecución y el historial.
     """
     precio = oferta.precio_oferta
-    if precio is None or precio <= 0 or precio > config.PRECIO_MAXIMO_EUR:
+    if precio is None:
+        return str(oferta.fuente).startswith("telegram:")
+    if precio <= 0 or precio > config.PRECIO_MAXIMO_EUR:
         return False
     descuento = calcular_descuento(oferta.precio_anterior, precio)
     if descuento is not None and descuento < config.DESCUENTO_MINIMO_PCT:
@@ -259,6 +264,7 @@ def main(argv: list[str] | None = None) -> int:
     ofertas = obtener_todas_ofertas(
         incluir_rss=not args.solo_manual,
         incluir_manual=not args.solo_rss,
+        incluir_telegram=not args.solo_manual and not args.solo_rss,
     )
     historial = cargar_historial()
     nuevas = [o for o in ofertas if o.id not in historial]
@@ -282,12 +288,16 @@ def main(argv: list[str] | None = None) -> int:
     publicadas: list[Oferta] = []
     descartadas = 0
     mostradas = 0
+    limite = int(
+        getattr(config, "MAX_PUBLICACIONES_POR_EJECUCION", getattr(config, "MAX_POR_EJECUCION", 2))
+    )
+    print(f"🚦 Límite por ejecución: {limite} publicaciones")
     for oferta in nuevas:
         if oferta.id in historial:
             continue  # duplicado dentro de esta misma ejecución (mismo ASIN)
-        if not args.dry_run and len(publicadas) >= config.MAX_POR_EJECUCION:
+        if not args.dry_run and len(publicadas) >= limite:
             break
-        if args.dry_run and mostradas >= config.MAX_POR_EJECUCION:
+        if args.dry_run and mostradas >= limite:
             break
         # Filtro estricto: sin enlace final Amazon permitido con nuestro tag
         # correcto, la oferta se descarta y nunca se publica.

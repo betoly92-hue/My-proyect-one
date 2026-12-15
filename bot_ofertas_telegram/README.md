@@ -132,10 +132,29 @@ python publicar.py --solo-rss        # solo Chollometro y demás feeds
 python publicar.py --limpiar-cola    # quita de la cola lo ya publicado
 ```
 
-Cada ejecución publica como máximo `MAX_POR_EJECUCION` ofertas (en `config.py`,
-10 por defecto) para no spamear el canal, y guarda cada ID en `historial.json`
-en cuanto se publica. Si borras un ID de `historial.json`, esa oferta se
-volverá a publicar la próxima vez.
+Cada ejecución publica como máximo `MAX_PUBLICACIONES_POR_EJECUCION` ofertas
+(en `config.py`, 2 por defecto) para no spamear el canal, y guarda cada ID en
+`historial.json` en cuanto se publica. Si borras un ID de `historial.json`,
+esa oferta se volverá a publicar la próxima vez.
+
+## Radar de canales públicos de Telegram (opcional)
+
+En `config.py` puedes poner canales públicos de referencia (sin `@`):
+
+```python
+CANALES_TELEGRAM_REFERENCIA = ["chollosamazon", "ofertas_ejemplo"]
+```
+
+El bot lee su vista previa web pública (`https://t.me/s/{canal}`, sin iniciar
+sesión ni usar Telethon), rescata solo los enlaces de Amazon (`amazon.es/.fr/.it`
+o acortadores `amzn.to`/`amzn.eu`, siguiendo la redirección en estos últimos),
+extrae el ASIN y reconstruye siempre la URL limpia
+`https://www.amazon.es/dp/{ASIN}?tag=novashop0f2-21`. No copia textos ni
+imágenes del canal original (el título sale del slug de la URL de Amazon y la
+oferta va sin foto) y descarta lo que no sea Amazon o no tenga ASIN válido.
+Estas ofertas no traen precio, así que entran tras las del RSS/manual y quedan
+contenidas por el límite por ejecución y por `historial.json`. Vacío = radar
+desactivado.
 
 ## 5. Automatizarlo (que publique solo cada hora)
 

@@ -93,12 +93,23 @@ RSS_FEEDS += [
     if url.strip()
 ]
 
+# Radar de canales públicos de Telegram: nombres de usuario públicos SIN
+# "@", de canales con vista previa web pública (https://t.me/s/{canal}).
+# Ej.: CANALES_TELEGRAM_REFERENCIA = ["chollosamazon", "ofertas_ejemplo"]
+# Vacío = radar desactivado. Solo se leen sus enlaces de Amazon (sin iniciar
+# sesión ni usar Telethon) y se reconstruyen con TU etiqueta de afiliado.
+CANALES_TELEGRAM_REFERENCIA = ["chollero_Ofertas", "cholloesp"]
+
 # Archivos locales (relativos a esta carpeta)
 COLA_OFERTAS_PATH = "cola_ofertas.json"
 HISTORIAL_PATH = "historial.json"
 
-# Máximo de ofertas a publicar por ejecución (para no spamear el canal)
-MAX_POR_EJECUCION = 10
+# Máximo de publicaciones por ejecución horaria: evita saturar tu canal
+# (@NOVASHOPOFICIAL) si un radar/feed encuentra muchos chollos de golpe.
+MAX_PUBLICACIONES_POR_EJECUCION = 2
+
+# Alias antiguo conservado por compatibilidad.
+MAX_POR_EJECUCION = MAX_PUBLICACIONES_POR_EJECUCION
 
 # Filtro de atractivo: solo productos con precio conocido dentro de este rango
 # y, cuando se conoce el precio anterior, con al menos este descuento (%).

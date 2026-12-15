@@ -8,6 +8,8 @@ Fuentes:
      Amazon con su ASIN (mecanismo propio de cada sitio, ver
      `obtener_enlace_directo`); lo que no es de Amazon se descarta aquí.
   2) Archivo local `cola_ofertas.json` con ofertas manuales pegadas a mano.
+  3) Radar de canales públicos de Telegram (vista previa web t.me/s/...,
+     ver `buscar_en_canales_telegram` y config.CANALES_TELEGRAM_REFERENCIA).
 
 Formato de cada oferta manual en cola_ofertas.json:
   {
@@ -34,7 +36,7 @@ from dataclasses import dataclass, field
 from html import unescape
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 import config
@@ -654,6 +656,137 @@ def leer_feed(url_feed: str) -> list[Oferta]:
 
 
 # ---------------------------------------------------------------------------
+# Fuente 3: radar de canales públicos de Telegram (vista previa web)
+# ---------------------------------------------------------------------------
+# Lee SOLO la página pública https://t.me/s/{canal} con una petición HTTP
+# normal (sin Telethon ni iniciar sesión). De cada canal se rescatan los
+# enlaces de Amazon, se les saca el ASIN y se reconstruye SIEMPRE nuestra
+# URL limpia con nuestro tag, descartando el resto de parámetros (smid,
+# tags de otros afiliados...). No se copian textos ni imágenes del canal
+# original: el título sale del slug de la URL de Amazon (o uno genérico) y
+# la oferta va sin imagen.
+UA_NAVEGADOR = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/126.0 Safari/537.36"
+)
+_DOMINIOS_ENLACE_RADAR = ("amazon.es", "amazon.fr", "amazon.it", "amzn.to", "amzn.eu")
+_DOMINIOS_CORTOS_RADAR = ("amzn.to", "amzn.eu")
+_MAX_ENLACES_POR_CANAL = 50
+
+
+def _host_pertenece_a(host: str, dominios: tuple[str, ...]) -> bool:
+    return any(host == d or host.endswith("." + d) for d in dominios)
+
+
+def extraer_asin(url: str) -> str | None:
+    """ASIN de 10 caracteres de una URL de Amazon (/dp/ o /gp/product/), o None."""
+    m = _ASIN_RE.search(url or "")
+    return m.group(1).upper() if m else None
+
+
+def url_amazon_limpia(asin: str) -> str:
+    """URL canónica de Amazon ES con NUESTRO tag, sin tracking de terceros."""
+    return f"https://www.amazon.es/dp/{asin}?tag={config.AMAZON_TAG}"
+
+
+def titulo_desde_url_amazon(url: str, asin: str) -> str:
+    """
+    Título limpio derivado del slug del producto en la URL de Amazon
+    (p. ej. /Oral-B-Cepillo-Electrico/dp/B0...), sin copiar el texto del
+    canal que publicó el enlace. Si la URL no trae slug, título genérico.
+    """
+    segmentos = [s for s in urlparse(url or "").path.split("/") if s]
+    slug = ""
+    for segmento in reversed(segmentos):
+        if segmento.upper() == asin.upper() or segmento.lower() in ("dp", "gp", "product"):
+            continue
+        slug = segmento
+        break
+    limpio = re.sub(r"\s+", " ", unquote(slug).replace("-", " ").replace("_", " ")).strip()
+    return limpio[:120].strip() if len(limpio) >= 4 else f"Oferta en Amazon ({asin})"
+
+
+def extraer_enlaces_amazon_radar(html: str) -> list[str]:
+    """Enlaces de Amazon (dominios del radar) del HTML, sin duplicados y en orden."""
+    vistos: set[str] = set()
+    enlaces: list[str] = []
+
+    def considerar(url: str):
+        url = unescape(url).strip().rstrip(").,;")
+        if url and url not in vistos and _host_pertenece_a(_host(url), _DOMINIOS_ENLACE_RADAR):
+            vistos.add(url)
+            enlaces.append(url)
+
+    for m in _HREF_RE.finditer(html or ""):
+        considerar(m.group(1))
+    for m in _URL_RE.finditer(html or ""):
+        considerar(m.group(0))
+    return enlaces
+
+
+def _obtener_html_canal(canal: str) -> str:
+    """Página pública de vista previa del canal: https://t.me/s/{canal}."""
+    req = Request(f"https://t.me/s/{canal}", headers={"User-Agent": UA_NAVEGADOR})
+    with urlopen(req, timeout=20) as r:
+        return r.read().decode("utf-8", errors="replace")
+
+
+def _resolver_enlace_corto(enlace: str) -> str | None:
+    """Sigue la redirección de un amzn.to/amzn.eu y devuelve la URL final."""
+    req = Request(enlace, headers={"User-Agent": UA_NAVEGADOR})
+    try:
+        with urlopen(req, timeout=20) as r:
+            return r.geturl()
+    except Exception:
+        return None
+
+
+def buscar_en_canales_telegram(canales: list[str] | None = None) -> list[Oferta]:
+    """
+    Radar seguro de canales públicos de Telegram de referencia
+    (config.CANALES_TELEGRAM_REFERENCIA). Devuelve ofertas de Amazon con
+    ASIN válido y URL limpia con nuestro tag; descarta cualquier enlace
+    que no sea de Amazon o del que no se pueda extraer un ASIN. Un canal
+    caído no aborta el resto. Sin canales configurados devuelve [].
+    """
+    if canales is None:
+        canales = getattr(config, "CANALES_TELEGRAM_REFERENCIA", []) or []
+    ofertas: list[Oferta] = []
+    asines_vistos: set[str] = set()
+    for canal_raw in canales:
+        canal = str(canal_raw).strip().lstrip("@")
+        if not re.fullmatch(r"[A-Za-z0-9_]{5,64}", canal):
+            print(f"⚠️  Canal de Telegram no válido, se omite: {canal_raw!r}")
+            continue
+        try:
+            html = _obtener_html_canal(canal)
+        except Exception as e:
+            print(f"⚠️  Error leyendo el canal público @{canal}: {e}")
+            continue
+        for enlace in extraer_enlaces_amazon_radar(html)[:_MAX_ENLACES_POR_CANAL]:
+            url_real = enlace
+            asin = extraer_asin(enlace)
+            if _host_pertenece_a(_host(enlace), _DOMINIOS_CORTOS_RADAR):
+                resuelto = _resolver_enlace_corto(enlace)
+                if not resuelto:
+                    continue
+                url_real = resuelto
+                asin = extraer_asin(resuelto)
+            if not asin or asin in asines_vistos:
+                continue  # sin ASIN válido (o repetido): descartar por completo
+            asines_vistos.add(asin)
+            ofertas.append(
+                Oferta(
+                    titulo=titulo_desde_url_amazon(url_real, asin),
+                    enlace=url_amazon_limpia(asin),
+                    fuente=f"telegram:{canal}",
+                    id=f"asin:{asin}",
+                )
+            )
+    return ofertas
+
+
+# ---------------------------------------------------------------------------
 # Combinación de fuentes
 # ---------------------------------------------------------------------------
 def _fusionar_si_falta(destino: Oferta, origen: Oferta) -> None:
@@ -663,15 +796,20 @@ def _fusionar_si_falta(destino: Oferta, origen: Oferta) -> None:
             setattr(destino, campo, getattr(origen, campo))
 
 
-def obtener_todas_ofertas(incluir_rss: bool = True, incluir_manual: bool = True) -> list[Oferta]:
+def obtener_todas_ofertas(
+    incluir_rss: bool = True, incluir_manual: bool = True, incluir_telegram: bool = True
+) -> list[Oferta]:
     """
     Manuales primero (tú eliges qué va primero), luego RSS ordenado: primero
     las categorías prioritarias de Navidad y dentro de cada grupo, mayor
-    descuento primero. Se eliminan duplicados por ID canónico (ASIN de
-    Amazon si se pudo extraer) dentro de la misma ejecución, fusionando
-    los datos que le falten a la primera copia. Sin ofertas devuelve [],
-    nunca lanza por un feed caído (ver `leer_feed`): la ejecución horaria
-    simplemente no publica nada y espera a la siguiente.
+    descuento primero. Al final, el radar de canales públicos de Telegram
+    (sin precio conocido: solo cubre huecos de duplicados y entra cuando no
+    hay ofertas del RSS/manual). Se eliminan duplicados por ID canónico
+    (ASIN de Amazon si se pudo extraer) dentro de la misma ejecución,
+    fusionando los datos que le falten a la primera copia. Sin ofertas
+    devuelve [], nunca lanza por un feed caído o un canal inaccesible (ver `leer_feed` y
+    `buscar_en_canales_telegram`): la ejecución horaria simplemente no
+    publica nada y espera a la siguiente.
     """
     ofertas: list[Oferta] = []
     por_id: dict[str, Oferta] = {}
@@ -699,4 +837,6 @@ def obtener_todas_ofertas(incluir_rss: bool = True, incluir_manual: bool = True)
             )
         )
         anadir(rss)
+    if incluir_telegram:
+        anadir(buscar_en_canales_telegram())
     return ofertas
