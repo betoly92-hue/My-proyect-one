@@ -18,6 +18,10 @@ Publica automáticamente chollos en tu canal público de Telegram:
   (`🔥 CHOLLAZO NAVIDAD` si es ≥40%, `⚡ OFERTA FLASH AMAZON` si es ≥30%),
   precio anterior tachado, precio actual y ahorro exacto en € y %, y botón
   inline **🛒 VER OFERTA**.
+- Detecta el **doble descuento** (rebaja + cupón/código/promoción extra,
+  2ª unidad…) por palabras clave en el título/descripción y lo destaca con
+  la cabecera `🎟️🔥 ¡DOBLE DESCUENTO EN AMAZON!` y el truco de la casilla
+  «Aplicar cupón» antes del botón.
 - Si en una ejecución horaria no hay ofertas nuevas de Amazon, termina sin
   error y espera a la siguiente hora.
 - **No repite ofertas**: guarda los IDs ya publicados en `historial.json`.
@@ -70,6 +74,12 @@ SHEIN_AF_PARAM_VALOR = "tu_codigo"
 > También puedes usar variables de entorno (`TELEGRAM_BOT_TOKEN`, etc.) y dejar
 > `config.py` sin tocar.
 
+`nota_cupon` es un texto libre opcional para decir cuánto descuenta el cupón
+extra (ej. `"Marca cupón de 15 € extra"`); si lo rellenas —o si pones
+`cupon`—, la oferta se marca como doble descuento y el mensaje lleva la
+cabecera `🎟️🔥 ¡DOBLE DESCUENTO EN AMAZON!` y el aviso de la casilla
+«Aplicar cupón». También puedes forzar la marca con `"doble_descuento": true`.
+
 ## 3. (Opcional) Añadir ofertas manuales
 
 Edita `cola_ofertas.json` y pega tus ofertas. Solo `titulo` y `enlace` son
@@ -83,6 +93,7 @@ traiga otro (se limpia el anterior):
     "precio_anterior": 59.99,
     "precio_oferta": 29.99,
     "cupon": "OFERTA10",
+    "nota_cupon": "Marca cupón de 15 € extra",
     "imagen_url": "https://ejemplo.com/foto.jpg",
     "enlace": "https://www.amazon.es/dp/B0XXXX?tag=otro-21"
   }

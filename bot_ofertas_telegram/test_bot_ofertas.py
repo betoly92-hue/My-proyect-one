@@ -2,7 +2,10 @@
 """Tests del bot de ofertas (unittest, sin red): ejecutable con
 `python -m unittest` o con pytest desde esta carpeta."""
 
+import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import buscador
@@ -80,6 +83,95 @@ class TestExtraccionPrecios(unittest.TestCase):
         self.assertEqual(oferta.precio_anterior, 109.26)  # 74,30 / (1 - 0,32)
         self.assertEqual(oferta.id, "asin:B0EXAMPLE1")
         self.assertEqual(oferta.categoria, "📱 Tecnología")
+
+
+class TestDobleDescuento(unittest.TestCase):
+    def test_detecta_palabras_clave(self):
+        for texto in [
+            "Auriculares con cupón de 10 € extra",
+            "Usa el código OFERTA10 al pagar",
+            "con cupon del 5%",
+            "aplica este codigo en el carrito",
+            "descuento extra del 10% adicional",
+            "Pack 2ª unidad al 50%",
+            "segunda unidad gratis",
+            "en promoción hasta fin de existencias",
+            "ahorra 15 € más con este cupón",
+        ]:
+            self.assertTrue(buscador.detectar_doble_descuento(texto), texto)
+        self.assertFalse(buscador.detectar_doble_descuento("Oferta normal sin más"))
+        self.assertFalse(buscador.detectar_doble_descuento(""))
+        # "extra" sin contexto de descuento no cuenta (p. ej. contenido del juego)
+        self.assertFalse(
+            buscador.detectar_doble_descuento("Reúne los capítulos extra de la Edición definitiva")
+        )
+        self.assertTrue(buscador.detectar_doble_descuento("llévate un 10% extra hoy"))
+
+    def test_titulo_por_debajo_de_su_media_no_es_precio(self):
+        titulo = "Dragon Quest XI S, a 20,58€ en Amazon y 14,10€ por debajo de su media de 90 días"
+        anterior, oferta = buscador.extraer_precios_del_titulo(titulo)
+        self.assertIsNone(anterior)
+        self.assertEqual(oferta, 20.58)
+        self.assertEqual(buscador.extraer_ahorro_eur(titulo), 14.10)
+
+    def test_procesar_item_detecta_en_descripcion(self):
+        with mock.patch.object(
+            buscador, "obtener_enlace_directo", return_value="https://www.amazon.es/dp/B0EXAMPLE1"
+        ):
+            oferta = buscador._procesar_item(
+                titulo="Auriculares X por sólo 29,99€ (-50%)",
+                enlace="https://www.ofertitas.es/auriculares-x/123/",
+                html_resumen="<p>Además, marca el cupón de 5 € extra en Amazon.</p>",
+                html_completo="<p>Además, marca el cupón de 5 € extra en Amazon.</p>",
+                imagenes=[None],
+                categorias=["Amazon España"],
+                merchant="",
+                url_feed="https://www.ofertitas.es/feed/",
+            )
+        self.assertIsNotNone(oferta)
+        self.assertTrue(oferta.doble_descuento)
+
+    def test_mensaje_doble_descuento_cabecera_y_truco(self):
+        mensaje = publicar.formatear_mensaje_html(oferta_ejemplo(doble_descuento=True))
+        self.assertIn("🎟️🔥 ¡DOBLE DESCUENTO EN AMAZON!", mensaje)
+        self.assertIn(
+            "💡 <b>Truco:</b> Recuerda marcar la casilla de <b>Aplicar cupón</b> "
+            "o introducir el código antes de pagar para llevarte el descuento extra.",
+            mensaje,
+        )
+        # Sin doble descuento, ni cabecera ni truco.
+        mensaje_normal = publicar.formatear_mensaje_html(oferta_ejemplo())
+        self.assertNotIn("¡DOBLE DESCUENTO EN AMAZON!", mensaje_normal)
+        self.assertNotIn("<b>Truco:</b>", mensaje_normal)
+
+    def test_nota_cupon_manual_marca_doble_y_se_muestra(self):
+        oferta = oferta_ejemplo(nota_cupon="Marca cupón de 15 € extra")
+        self.assertTrue(oferta.doble_descuento)
+        mensaje = publicar.formatear_mensaje_html(oferta)
+        self.assertIn("🎟️ <b>Marca cupón de 15 € extra</b>", mensaje)
+
+    def test_cola_manual_lee_nota_cupon(self):
+        datos = [
+            {
+                "titulo": "Tablet Y",
+                "enlace": "https://www.amazon.es/dp/B0EXAMPLE2",
+                "precio_oferta": 99.99,
+                "nota_cupon": "Marca cupón de 15 € extra",
+            },
+            {
+                "titulo": "Otro producto",
+                "enlace": "https://www.amazon.es/dp/B0EXAMPLE3",
+                "precio_oferta": 19.99,
+            },
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            ruta = Path(tmp) / "cola.json"
+            ruta.write_text(json.dumps(datos), encoding="utf-8")
+            ofertas = buscador.leer_cola_manual(str(ruta))
+        self.assertEqual(ofertas[0].nota_cupon, "Marca cupón de 15 € extra")
+        self.assertTrue(ofertas[0].doble_descuento)
+        self.assertIsNone(ofertas[1].nota_cupon)
+        self.assertFalse(ofertas[1].doble_descuento)
 
 
 class TestSinNovedades(unittest.TestCase):

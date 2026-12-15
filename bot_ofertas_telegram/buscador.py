@@ -15,10 +15,15 @@ Formato de cada oferta manual en cola_ofertas.json:
     "precio_anterior": 59.99,
     "precio_oferta": 29.99,
     "cupon": "OFERTA10",
+    "nota_cupon": "Marca cupón de 15 € extra",
+    "doble_descuento": true,
     "imagen_url": "https://.../foto.jpg",
     "enlace": "https://www.amazon.es/dp/B0XXXX"
   }
 Solo `titulo` y `enlace` son obligatorios; el resto puede omitirse o ir a null.
+`nota_cupon` es un texto libre opcional (ej. "Marca cupón de 15 € extra") que
+se muestra tal cual en el mensaje; si viene relleno (o hay `cupon`), la
+oferta se marca automáticamente como de doble descuento.
 """
 
 import hashlib
@@ -42,6 +47,8 @@ class Oferta:
     precio_anterior: float | None = None
     precio_oferta: float | None = None
     cupon: str | None = None
+    nota_cupon: str | None = None
+    doble_descuento: bool = False
     imagen_url: str | None = None
     fuente: str = "manual"
     categoria: str = ""
@@ -58,6 +65,13 @@ class Oferta:
                 self.id = hashlib.sha1(self.enlace.encode("utf-8")).hexdigest()[:16]
         self.titulo = (self.titulo or "").strip()
         self.enlace = (self.enlace or "").strip()
+        if self.nota_cupon:
+            self.nota_cupon = self.nota_cupon.strip()
+            # Una nota de cupón manual siempre implica descuento extra
+            # sobre el precio ya rebajado (doble descuento).
+            self.doble_descuento = True
+        if self.cupon:
+            self.doble_descuento = True
 
 
 # ---------------------------------------------------------------------------
@@ -89,7 +103,8 @@ def _a_float(valor) -> float | None:
 # segundo importe se confunde con el precio de oferta.
 _AHORRO_RE = re.compile(
     r"(\d{1,3}(?:[.\s]\d{3})*(?:,\d{2}|\.\d{2})|\d+(?:[.,]\d{1,2})?)\s*€\s*"
-    r"(?:de\s+ahorro|menos(?:\s+que\s+antes)?|de\s+descuento)",
+    r"(?:de\s+ahorro|menos(?:\s+que\s+antes)?|de\s+descuento"
+    r"|por\s+debajo\s+de\s+(?:su\s+|la\s+)?media(?:\s+de\s+\d+\s+d[íi]as)?)",
     re.IGNORECASE,
 )
 _PCT_RES = (
@@ -116,6 +131,32 @@ def extraer_descuento_pct(texto: str) -> int | None:
         if m and 0 < int(m.group(1)) < 100:
             return int(m.group(1))
     return None
+
+
+# Doble descuento: rebaja + cupón/código/promoción extra. Palabras clave
+# (con o sin tilde) que lo delatan en el título o la descripción del feed.
+# "extra" a secas dispararía con cosas como "capítulos extra" de un juego,
+# así que solo cuenta en contexto de descuento (descuento extra, 10% extra,
+# 5 € extra, extra del 10%...).
+_DOBLE_DESCUENTO_RE = re.compile(
+    r"cup[oó]n|c[oó]digo|2\s*[ªºa]\s*unidad|segunda\s+unidad"
+    r"|promoci[oó]n|ahorra\w*"
+    r"|(?:descuento|cup[oó]n|promoci[oó]n)\s+extra"
+    r"|\bextra\s+(?:del?\s*)?\d"
+    r"|\d\s*(?:%|€|eur)\s*extra\b",
+    re.IGNORECASE,
+)
+
+# Lista legible de las mismas palabras clave (para documentación/tests).
+PALABRAS_DOBLE_DESCUENTO = (
+    "cupón", "cupon", "código", "codigo", "extra", "2ª unidad",
+    "segunda unidad", "promoción", "ahorra",
+)
+
+
+def detectar_doble_descuento(texto: str) -> bool:
+    """True si el texto menciona cupón/código/extra/2ª unidad/promoción/ahorra."""
+    return bool(_DOBLE_DESCUENTO_RE.search(texto or ""))
 
 
 def extraer_precios_del_titulo(titulo: str) -> tuple[float | None, float | None]:
@@ -166,6 +207,8 @@ def leer_cola_manual(path: str | None = None) -> list[Oferta]:
                 precio_anterior=_a_float(item.get("precio_anterior")),
                 precio_oferta=_a_float(item.get("precio_oferta")),
                 cupon=(str(item["cupon"]) if item.get("cupon") else None),
+                nota_cupon=(str(item["nota_cupon"]) if item.get("nota_cupon") else None),
+                doble_descuento=bool(item.get("doble_descuento")) or detectar_doble_descuento(str(item["titulo"])),
                 imagen_url=item.get("imagen_url") or None,
                 fuente=item.get("fuente", "manual"),
                 categoria=str(item.get("categoria") or ""),
@@ -488,11 +531,15 @@ def _procesar_item(
 
     imagen = next((i for i in imagenes if i), None)
     categoria = detectar_categoria_navidad(" ".join([*categorias, titulo])) or (categorias[0] if categorias else "")
+    # Doble descuento (rebaja + cupón/promoción extra) anunciado en el
+    # título o en el texto del item (descripción ya sin HTML).
+    doble = detectar_doble_descuento(titulo + " " + _texto_limpio(html_completo))
     return Oferta(
         titulo=unescape(titulo),
         enlace=enlace,
         precio_anterior=precio_anterior,
         precio_oferta=precio_oferta,
+        doble_descuento=doble,
         imagen_url=imagen,
         fuente=url_feed,
         categoria=categoria,
@@ -611,7 +658,7 @@ def leer_feed(url_feed: str) -> list[Oferta]:
 # ---------------------------------------------------------------------------
 def _fusionar_si_falta(destino: Oferta, origen: Oferta) -> None:
     """Rellena los huecos de una oferta con los datos de su duplicado en otro feed."""
-    for campo in ("precio_anterior", "precio_oferta", "imagen_url", "categoria"):
+    for campo in ("precio_anterior", "precio_oferta", "imagen_url", "categoria", "nota_cupon", "doble_descuento"):
         if not getattr(destino, campo) and getattr(origen, campo):
             setattr(destino, campo, getattr(origen, campo))
 
@@ -646,6 +693,7 @@ def obtener_todas_ofertas(incluir_rss: bool = True, incluir_manual: bool = True)
             rss.extend(leer_feed(feed))
         rss.sort(
             key=lambda o: (
+                0 if o.doble_descuento else 1,
                 0 if detectar_categoria_navidad(o.categoria + " " + o.titulo) else 1,
                 -(descuento_pct(o) or 0),
             )

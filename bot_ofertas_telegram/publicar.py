@@ -92,6 +92,8 @@ def formatear_mensaje_html(oferta: Oferta) -> str:
     categoria = detectar_categoria_navidad(oferta.categoria + " " + oferta.titulo)
 
     lineas: list[str] = []
+    if oferta.doble_descuento:
+        lineas.append("<b>🎟️🔥 ¡DOBLE DESCUENTO EN AMAZON!</b>")
     if etiqueta:
         lineas.append(f"<b>{etiqueta}</b>")
     lineas.append(f"🎁 <b>{titulo}</b>")
@@ -114,9 +116,20 @@ def formatear_mensaje_html(oferta: Oferta) -> str:
     if oferta.cupon:
         lineas.append(f"🎟️ Cupón: <code>{html.escape(oferta.cupon)}</code>")
 
+    if oferta.nota_cupon:
+        lineas.append(f"🎟️ <b>{html.escape(oferta.nota_cupon)}</b>")
+
     if descuento and descuento >= 50:
         lineas.append("")
         lineas.append("⚡ ¡Chollo histórico! ¡Corre antes de que se acabe! ⚡")
+
+    if oferta.doble_descuento:
+        # Última línea del texto: queda justo antes del botón VER OFERTA.
+        lineas.append("")
+        lineas.append(
+            "💡 <b>Truco:</b> Recuerda marcar la casilla de <b>Aplicar cupón</b> "
+            "o introducir el código antes de pagar para llevarte el descuento extra."
+        )
 
     return "\n".join(lineas).strip()
 
