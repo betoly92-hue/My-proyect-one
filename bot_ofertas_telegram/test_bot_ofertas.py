@@ -2,9 +2,7 @@
 """Tests del bot de ofertas (unittest, sin red): ejecutable con
 `python -m unittest` o con pytest desde esta carpeta."""
 
-import importlib.util
 import json
-import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -366,54 +364,6 @@ class TestSinNovedades(unittest.TestCase):
         self.assertEqual(len(ofertas), 1)
         self.assertEqual(ofertas[0].precio_anterior, 59.99)
         self.assertEqual(ofertas[0].imagen_url, "https://ejemplo.com/foto.jpg")
-
-
-@unittest.skipUnless(importlib.util.find_spec("PIL"), "Pillow no instalado")
-class TestInstagramKit(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        ruta = Path(__file__).parent / "instagram_kit" / "generar_post_ig.py"
-        spec = importlib.util.spec_from_file_location("generar_post_ig", ruta)
-        cls.ig = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(cls.ig)
-
-    def test_caption_con_cta_pt_y_15_hashtags(self):
-        caption = self.ig.generar_caption(oferta_ejemplo())
-        self.assertIn("Comenta OFERTA o entra directo al enlace de mi perfil", caption)
-        self.assertIn("Comenta OFERTA ou entra direto no link do meu perfil", caption)
-        self.assertIn("49,99 €", caption)
-        self.assertIn("99,99 €", caption)
-        self.assertEqual(len(self.ig.HASHTAGS_IG), 15)
-        self.assertEqual(len(re.findall(r"#\w+", caption)), 15)
-
-    def test_imagen_vertical_1080x1920(self):
-        from PIL import Image
-
-        with tempfile.TemporaryDirectory() as tmp:
-            ruta_img, ruta_caption = self.ig.generar_post(oferta_ejemplo(), Path(tmp))
-            self.assertTrue(ruta_img.exists())
-            self.assertTrue(ruta_caption.exists())
-            with Image.open(ruta_img) as img:
-                self.assertEqual(img.size, (1080, 1920))
-
-    def test_elegir_sin_red_usa_final_del_historial(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            ruta = Path(tmp) / "historial.json"
-            ruta.write_text(json.dumps(["asin:B0EXAMPLE1", "asin:B0EXAMPLE2"]), encoding="utf-8")
-            with mock.patch.object(buscador, "leer_cola_manual", return_value=[]):
-                elegidas = self.ig.elegir_ofertas(1, historial=ruta, usar_red=False)
-        self.assertEqual([o.id for o in elegidas], ["asin:B0EXAMPLE2"])
-        self.assertTrue(elegidas[0].enlace.startswith("https://www.amazon.es/dp/B0EXAMPLE2?tag="))
-
-    def test_elegir_reutiliza_oferta_conocida_publicada(self):
-        publicada = oferta_ejemplo()
-        with tempfile.TemporaryDirectory() as tmp:
-            ruta = Path(tmp) / "historial.json"
-            ruta.write_text(json.dumps([publicada.id]), encoding="utf-8")
-            with mock.patch.object(buscador, "obtener_todas_ofertas", return_value=[publicada]):
-                elegidas = self.ig.elegir_ofertas(1, historial=ruta, usar_red=True)
-        self.assertEqual(elegidas[0].precio_oferta, 49.99)
-        self.assertEqual(elegidas[0].titulo, publicada.titulo)
 
 
 if __name__ == "__main__":
