@@ -106,7 +106,7 @@ HISTORIAL_PATH = "historial.json"
 
 # Máximo de publicaciones por ejecución horaria: evita saturar tu canal
 # (@NOVASHOPOFICIAL) si un radar/feed encuentra muchos chollos de golpe.
-MAX_PUBLICACIONES_POR_EJECUCION = 2
+MAX_PUBLICACIONES_POR_EJECUCION = 7
 
 # Alias antiguo conservado por compatibilidad.
 MAX_POR_EJECUCION = MAX_PUBLICACIONES_POR_EJECUCION

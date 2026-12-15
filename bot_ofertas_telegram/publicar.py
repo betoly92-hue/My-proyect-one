@@ -19,6 +19,7 @@ import argparse
 import html
 import json
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -318,6 +319,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"🖼️ Imagen: {oferta.imagen_url}")
             mostradas += 1
             continue
+        if publicadas:
+            # Pausa entre publicaciones seguidas (evita FloodWait de Telegram).
+            time.sleep(3)
         try:
             enviar_oferta(oferta, enlace_final)
         except Exception as e:

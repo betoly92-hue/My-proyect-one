@@ -133,7 +133,7 @@ python publicar.py --limpiar-cola    # quita de la cola lo ya publicado
 ```
 
 Cada ejecución publica como máximo `MAX_PUBLICACIONES_POR_EJECUCION` ofertas
-(en `config.py`, 2 por defecto) para no spamear el canal, y guarda cada ID en
+(en `config.py`, 7 por defecto) para no spamear el canal, y guarda cada ID en
 `historial.json` en cuanto se publica. Si borras un ID de `historial.json`,
 esa oferta se volverá a publicar la próxima vez.
 

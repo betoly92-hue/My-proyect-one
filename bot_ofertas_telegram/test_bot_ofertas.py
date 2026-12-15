@@ -263,6 +263,38 @@ class TestLimitePorEjecucion(unittest.TestCase):
             self.assertEqual(publicar.main(["--dry-run", "--solo-manual"]), 0)
         self.assertEqual(salida.getvalue().count("DRY-RUN (no se envía)"), 2)
 
+    def test_pausa_3s_entre_publicaciones(self):
+        def ejecutar(n_ofertas):
+            ofertas = [
+                Oferta(
+                    titulo=f"Producto {i}",
+                    enlace=f"https://www.amazon.es/dp/B0TEST000{i}",
+                    precio_anterior=59.99,
+                    precio_oferta=29.99,
+                )
+                for i in range(1, n_ofertas + 1)
+            ]
+            with (
+                mock.patch.object(publicar, "obtener_todas_ofertas", return_value=ofertas),
+                mock.patch.object(publicar, "cargar_historial", return_value=set()),
+                mock.patch.object(publicar, "guardar_historial", return_value=None),
+                mock.patch.object(publicar, "enviar_oferta", return_value=None) as enviar,
+                mock.patch.object(publicar.time, "sleep") as dormir,
+                mock.patch.object(publicar.config, "TELEGRAM_BOT_TOKEN", "token-falso"),
+                mock.patch.object(publicar.config, "TELEGRAM_CHANNEL_ID", "@canal"),
+                mock.patch.object(publicar.config, "MAX_PUBLICACIONES_POR_EJECUCION", 7),
+            ):
+                self.assertEqual(publicar.main(["--solo-manual"]), 0)
+            return enviar, dormir
+
+        enviar, dormir = ejecutar(3)
+        self.assertEqual(enviar.call_count, 3)
+        self.assertEqual(dormir.call_args_list, [mock.call(3), mock.call(3)])
+
+        enviar, dormir = ejecutar(1)
+        self.assertEqual(enviar.call_count, 1)
+        dormir.assert_not_called()  # una sola publicación: sin pausa
+
 
 class TestSinNovedades(unittest.TestCase):
     def test_main_sin_ofertas_nuevas_sale_bien_sin_token(self):
